@@ -179,9 +179,11 @@ def token_of(a: dict, name: str = TOKEN) -> str | None:
 
 
 def ordered(agents: list[dict], marks: list[str], later: list[str], tools: list[str]) -> list[dict]:
-    """Group by mark; inside a group keep the current order (existing token, then list order)."""
+    """Group by mark; inside a group keep the current order (existing token, then list order).
+    Focus lines are ordered by their slot (1, then 2)."""
+    slots = focus_slot_of_tabs() if any(is_focus(a) for a in agents) else {}
     by_current = sorted(agents, key=lambda a: (token_of(a) is None, token_of(a) or ""))
-    return sorted(by_current, key=lambda a: group_of(a, marks, later, tools))
+    return sorted(by_current, key=lambda a: (group_of(a, marks, later, tools), slots.get(a.get("tab_id"), 9) if is_focus(a) else 0))
 
 
 # A tool pane is listed only while it needs you. `done` means idle and not yet seen.
@@ -246,7 +248,7 @@ def status() -> int:
 
 # --- focus -----------------------------------------------------------------------
 #
-# One line you want to keep in mind ("finish the release notes"), pinned as the first
+# Up to two lines you want to keep in mind ("finish the release notes"), pinned as the first
 # row of the agents list. It lives in its own tab, named "🎯 <text> ~HH:MM". A small
 # watcher runs in that tab: it keeps the pane listed as an agent (a pane with nothing
 # running drops out of the list), and adds ⏰ to the name once the time is up.
@@ -263,6 +265,7 @@ FOCUS_COLS = 30  # display columns kept from the text; the sidebar is narrow
 FOCUS_DEFAULT_MIN = 60
 FOCUS_MAX_MIN = 24 * 60
 FOCUS_TICK = 30  # seconds between watcher checks
+FOCUS_SLOTS = (1, 2)  # up to two focus lines; 1 is listed first
 ZERO_WIDTH = {"‍", "​", "‌", "︎", "️"}
 
 
@@ -275,42 +278,81 @@ def valid_until(value: object) -> float | None:
     return float(value)
 
 
-def focus_load() -> dict | None:
+def clean_item(raw: object, slot: int) -> dict | None:
+    if not isinstance(raw, dict) or not isinstance(raw.get("text"), str) or not raw["text"].strip():
+        return None
+    item = dict(raw)
+    item["slot"] = slot
+    item["until"] = valid_until(item.get("until"))
+    tabs = item.get("tabs")
+    item["tabs"] = [t for t in tabs if isinstance(t, str)] if isinstance(tabs, list) else []
+    return item
+
+
+def focus_load_all() -> list[dict]:
+    """The focus lines, slot 1 first. An old single-line focus.json reads as slot 1."""
     try:
         data = json.loads(FOCUS_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("text"), str) or not data["text"].strip():
-        return None
-    data["until"] = valid_until(data.get("until"))
-    if not isinstance(data.get("tabs"), list):
-        data["tabs"] = []
-    data["tabs"] = [t for t in data["tabs"] if isinstance(t, str)]
-    return data
+        return []
+    if isinstance(data, dict) and "items" not in data:
+        data = {"items": [dict(data, slot=1)]}
+    raw = data.get("items") if isinstance(data, dict) else None
+    items = {}
+    for entry in raw if isinstance(raw, list) else []:
+        slot = entry.get("slot") if isinstance(entry, dict) else None
+        if slot in FOCUS_SLOTS and slot not in items:
+            item = clean_item(entry, slot)
+            if item:
+                items[slot] = item
+    return [items[s] for s in sorted(items)]
 
 
-def focus_save(data: dict | None) -> None:
+def focus_load(slot: int = 1) -> dict | None:
+    return next((i for i in focus_load_all() if i["slot"] == slot), None)
+
+
+def focus_save_all(items: list[dict]) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    if data is None:
+    if not items:
         try:
             FOCUS_FILE.unlink()
         except FileNotFoundError:
             pass
         return
+    items = sorted(items, key=lambda i: i["slot"])
+    data: dict = {"items": items}
+    first = next((i for i in items if i["slot"] == 1), None)
+    if first:
+        # Also at the top level, the pre-0.6 single-line shape: a watcher still running the
+        # old code (after an update) keeps reading it instead of deciding the focus is gone.
+        data.update({k: first[k] for k in ("text", "set_at", "until", "tabs", "workspace_id") if k in first})
     tmp = FOCUS_FILE.with_name(f".focus.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, FOCUS_FILE)
 
 
+def focus_put(item: dict | None, slot: int) -> None:
+    """Replace one slot (None removes it), keeping the other as it is on disk now."""
+    items = [i for i in focus_load_all() if i["slot"] != slot]
+    if item is not None:
+        items.append(dict(item, slot=slot))
+    focus_save_all(items)
+
+
 def focus_log(event: str, data: dict | None) -> None:
     """Append one line to the history, so a finished focus is not simply lost."""
-    keep = {k: v for k, v in (data or {}).items() if k in ("text", "set_at", "until")}
+    keep = {k: v for k, v in (data or {}).items() if k in ("slot", "text", "set_at", "until")}
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         with FOCUS_LOG.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": int(time.time()), "event": event, **keep}, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def focus_slot_of_tabs() -> dict[str, int]:
+    return {t: i["slot"] for i in focus_load_all() for t in i["tabs"]}
 
 
 def char_width(ch: str) -> int:
@@ -402,64 +444,77 @@ def context_workspace() -> str | None:
     return None
 
 
-def start_watcher(pane_id: str) -> None:
+def start_watcher(pane_id: str, slot: int) -> None:
     """Run the watcher in a pane of a tab this plugin created (never in one of yours)."""
     env = {"HERDR_PLUGIN_CONFIG_DIR": str(CONFIG_DIR), "HERDR_BIN_PATH": HERDR, "HERDR_SOCKET_PATH": SOCKET}
     argv = ["exec", "env", *(f"{k}={v}" for k, v in env.items()),
-            sys.executable, str(Path(__file__).resolve()), "focus-watch", pane_id]
+            sys.executable, str(Path(__file__).resolve()), "focus-watch", pane_id, str(slot)]
     cmd = "clear; " + " ".join(shlex.quote(a) for a in argv)
     proc = subprocess.run([HERDR, "pane", "run", pane_id, cmd], capture_output=True, text=True)
     if proc.returncode != 0:
         die(f"cannot start the focus watcher: {(proc.stderr or proc.stdout).strip()[:200]}")
 
 
-def ensure_focus_tab(data: dict, workspace: str | None = None) -> dict:
-    """Make sure exactly one of our tabs shows `data`, with its watcher running.
-    Returns `data` with `tabs` updated (the live tab first). Extra tabs of ours are closed."""
-    label = focus_label(data)
+def ensure_focus_tab(item: dict, workspace: str | None = None) -> dict:
+    """Make sure exactly one of our tabs shows this focus line, with its watcher running.
+    Extra tabs of this slot are closed. Saves the slot with its live tab."""
+    slot = item["slot"]
+    label = focus_label(item)
     alive = tab_ids()
-    ours = [t for t in data.get("tabs", []) if t in alive]
+    ours = [t for t in item.get("tabs", []) if t in alive]
     watched = {p["tab_id"]: p["pane_id"] for p in watcher_panes()}
-    # A watcher's tab is ours even if its id was lost (two popups at once).
-    ours += [t for t in watched if t not in ours]
     keep = next((t for t in ours if t in watched), None) or (ours[0] if ours else None)
     if keep is None:
-        ws = workspace or data.get("workspace_id") or context_workspace()
+        ws = workspace or item.get("workspace_id") or context_workspace()
         args = ["tab", "create", "--label", label] + (["--workspace", ws] if ws else [])
         created = cli_json(*args)
         keep = (created.get("tab") or {}).get("tab_id")
         pane_id = (created.get("root_pane") or {}).get("pane_id")
         if not keep or not pane_id:
             die("the new focus tab has no pane")
-        data["tabs"] = [keep]
-        focus_save(data)
-        start_watcher(pane_id)
+        item["tabs"] = [keep]
+        focus_put(item, slot)
+        start_watcher(pane_id, slot)
     else:
-        data["tabs"] = [keep]
-        focus_save(data)
+        item["tabs"] = [keep]
+        focus_put(item, slot)
         cli_json("tab", "rename", keep, label)
         if keep not in watched:
             pane_id = next((p["pane_id"] for p in cli_json("pane", "list").get("panes", []) if p.get("tab_id") == keep), None)
             if pane_id:
-                start_watcher(pane_id)
+                start_watcher(pane_id, slot)
     for extra in ours:
         if extra != keep:
             subprocess.run([HERDR, "tab", "close", extra], capture_output=True, text=True)
-    return data
+    return item
 
 
-def close_focus_tabs(data: dict | None) -> int:
-    """Close our tabs only: the ones in focus.json and the ones our watcher runs in."""
-    mine = set((data or {}).get("tabs", [])) | {p["tab_id"] for p in watcher_panes()}
-    alive = tab_ids()
-    for tab_id in mine & alive:
+def close_orphan_watchers() -> None:
+    """A watcher whose tab no slot claims (lost in a race) is ours to close."""
+    claimed = focus_slot_of_tabs()
+    for p in watcher_panes():
+        if p["tab_id"] not in claimed:
+            subprocess.run([HERDR, "tab", "close", p["tab_id"]], capture_output=True, text=True)
+
+
+def close_item_tabs(item: dict | None) -> int:
+    """Close the tabs of one slot (only tabs this plugin created)."""
+    mine = set((item or {}).get("tabs", [])) & tab_ids()
+    for tab_id in mine:
         subprocess.run([HERDR, "tab", "close", tab_id], capture_output=True, text=True)
-    return len(mine & alive)
+    return len(mine)
 
 
 def minutes_left(data: dict) -> int | None:
     until = data.get("until")
     return None if until is None else int((until - time.time()) // 60)
+
+
+def describe(item: dict | None) -> str:
+    if not item:
+        return "(none)"
+    left = minutes_left(item)
+    return item["text"] + ("" if left is None else f"  ({left} min left)" if left >= 0 else "  (time is up)")
 
 
 def focus_edit() -> int:
@@ -475,77 +530,90 @@ def focus_edit() -> int:
         return 1 if exc.code not in (0, None) else 0
 
 
+def ask_minutes(label: str, default: str) -> int | None:
+    while True:
+        minutes = parse_minutes(input(f"  Minutes {label} (Enter = {default})> "))
+        if minutes != -1:
+            return minutes
+        print(f"  a number of minutes from 1 to {FOCUS_MAX_MIN}, like 30, 90 or 1h")
+
+
 def focus_edit_inner() -> int:
-    cur = focus_load()
-    print("Focus: one line to keep in mind, pinned at the top of the agents list.\n")
-    if cur:
-        left = minutes_left(cur)
-        print(f"  now: {cur['text']}" + ("" if left is None else f"  ({left} min left)" if left >= 0 else "  (time is up)"))
-        print("\n  Enter = keep it   - = clear it\n")
+    """Up to two focus lines. The same questions every time: line 1, then line 2.
+    Enter keeps a line as it is, `-` clears it. Each line is saved as soon as it is answered,
+    so stopping at line 2 keeps line 1. Lines left as they are get their tab checked."""
+    cur = {i["slot"]: i for i in focus_load_all()}
+    print("Focus: up to two lines to keep in mind, pinned at the top of the agents list.\n")
+    for slot in FOCUS_SLOTS:
+        print(f"  {slot}: {describe(cur.get(slot))}")
+    print("\n  Enter = keep   - = clear\n")
+    ws = context_workspace()
     try:
-        text = " ".join(input("  Focus> ").split())
-        if text == "-":
-            if cur:
-                focus_log("clear", cur)
-            n = close_focus_tabs(cur)
-            focus_save(None)
-            print(f"\n  cleared ({n} tab closed)")
-            time.sleep(0.8)
-            return 0
-        if not text and not cur:
-            return 0
-        same = cur is not None and (not text or text == cur["text"])
-        default = "keep the time" if same else str(FOCUS_DEFAULT_MIN)
-        while True:
-            minutes = parse_minutes(input(f"  Minutes (Enter = {default})> "))
-            if minutes != -1:
-                break
-            print(f"  a number of minutes from 1 to {FOCUS_MAX_MIN}, like 30, 90 or 1h")
+        for slot in FOCUS_SLOTS:
+            old = cur.get(slot)
+            text = " ".join(input(f"  Focus {slot}> ").split())
+            if text == "-":
+                if old:
+                    focus_log("clear", old)
+                    focus_put(None, slot)
+                    close_item_tabs(old)
+                continue
+            if not text and not old:
+                continue
+            same = old is not None and (not text or text == old["text"])
+            minutes = ask_minutes(str(slot), "keep the time" if same else str(FOCUS_DEFAULT_MIN))
+            if same and minutes is None:
+                ensure_focus_tab(dict(old))  # nothing to change: just make sure its row is there
+                continue
+            now = time.time()
+            if same:
+                item = dict(old)
+            else:
+                if old:
+                    focus_log("replace", old)
+                item = {"text": text, "set_at": int(now), "tabs": old["tabs"] if old else [], "slot": slot}
+            item["until"] = int(now + (minutes if minutes is not None else FOCUS_DEFAULT_MIN) * 60)
+            item.setdefault("workspace_id", ws)
+            focus_log("set", item)
+            ensure_focus_tab(item)
     except (EOFError, KeyboardInterrupt):
-        return 0
-    now = time.time()
-    if same:
-        data = dict(cur)
-    else:
-        if cur:
-            focus_log("replace", cur)
-        data = {"text": text, "set_at": int(now), "tabs": cur.get("tabs", []) if cur else []}
-    if minutes is not None:
-        data["until"] = int(now + minutes * 60)
-    elif not same:
-        data["until"] = int(now + FOCUS_DEFAULT_MIN * 60)
-    data.setdefault("workspace_id", context_workspace())
-    focus_log("set", data)
-    ensure_focus_tab(data)
+        pass
+    finally:
+        if focus_load_all() or cur:
+            apply()  # tab.created sorted before the slot was saved; sort again now
     return 0
 
 
 def focus_restore() -> int:
-    """At startup: rebuild the focus tab. herdr may also restore our old tab as a plain
-    shell; its id is in focus.json, so it is reused (or closed) instead of doubled."""
-    data = focus_load()
-    if data:
-        ensure_focus_tab(data)
+    """At startup: rebuild the focus tabs. herdr may also restore our old tabs as plain
+    shells; their ids are in focus.json, so they are reused (or closed) instead of doubled."""
+    items = focus_load_all()
+    for item in items:
+        try:
+            ensure_focus_tab(item)
+        except SystemExit:
+            pass  # the message is in the plugin log; still try the other slot
+    close_orphan_watchers()
+    if items:
+        apply()
     return 0
 
 
 def focus_closed() -> int:
-    """On tab.closed: if you closed the focus tab by hand, forget the focus too,
+    """On tab.closed: if you closed a focus tab by hand, forget that line too,
     so it does not come back at the next restart. A replaced tab does not count."""
-    data = focus_load()
-    if not data or not data.get("tabs"):
+    if not focus_load_all():
         return 0
     time.sleep(1)  # let a replacement (ensure_focus_tab) finish first
-    data = focus_load()
-    if not data or not data.get("tabs"):
-        return 0
-    if not (set(data["tabs"]) & tab_ids()) and not watcher_panes():
-        focus_log("closed", data)
-        focus_save(None)
+    alive = tab_ids()
+    for item in focus_load_all():
+        if item["tabs"] and not (set(item["tabs"]) & alive):
+            focus_log("closed", item)
+            focus_put(None, item["slot"])
     return 0
 
 
-def focus_watch(pane_id: str) -> int:
+def focus_watch(pane_id: str, slot: int = 1) -> int:
     def report() -> None:
         subprocess.run([HERDR, "pane", "report-agent", pane_id, "--source", FOCUS_SOURCE,
                         "--agent", FOCUS_AGENT, "--state", "idle"], capture_output=True, text=True)
@@ -557,14 +625,14 @@ def focus_watch(pane_id: str) -> int:
     report()
     while True:
         try:
-            data = focus_load()
+            data = focus_load(slot)
             if not data:
-                print("\033[2J\033[H\n  no focus set. Press the key bound to backlog.focus to set one.")
+                print(f"\033[2J\033[H\n  focus {slot} is not set. Press the key bound to backlog.focus to set one.")
                 return 0
             pane = cli_json("pane", "get", pane_id).get("pane", {})
             tab_id = pane.get("tab_id")
             if tab_id and data.get("tabs") and tab_id not in data["tabs"]:
-                # Another focus tab took over (two popups at once): leave quietly.
+                # Another tab took this slot over (two popups at once): leave quietly.
                 subprocess.run([HERDR, "tab", "close", tab_id], capture_output=True, text=True)
                 return 0
             if pane.get("agent") != FOCUS_AGENT:
@@ -579,7 +647,7 @@ def focus_watch(pane_id: str) -> int:
             when = "" if left is None else (
                 f"until {time.strftime('%H:%M', time.localtime(data['until']))}  "
                 + (f"({left} min left)" if left >= 0 else "⏰ time is up"))
-            print(f"\033[2J\033[H\n  {FOCUS_MARK}  {data['text']}\n\n  {when}\n\n  change or clear it with the backlog.focus action")
+            print(f"\033[2J\033[H\n  {FOCUS_MARK} {slot}  {data['text']}\n\n  {when}\n\n  change or clear it with the backlog.focus action")
         except KeyboardInterrupt:
             return 0
         except (SystemExit, Exception) as exc:  # herdr briefly unavailable (update, handoff): try again
@@ -659,7 +727,8 @@ def main() -> int:
     if cmd == "focus-closed":
         return focus_closed()
     if cmd == "focus-watch" and len(sys.argv) > 2:
-        return focus_watch(sys.argv[2])
+        slot = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] in ("1", "2") else 1
+        return focus_watch(sys.argv[2], slot)
     die(f"unknown command '{cmd}' (apply / off / status / fork / focus-edit / focus-watch <pane> / focus-restore / focus-closed)")
     return 1
 

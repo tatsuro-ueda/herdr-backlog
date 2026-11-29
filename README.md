@@ -38,7 +38,7 @@ The new tab runs a normal `claude` in your shell, so anything your shell puts in
 
 ## Focus line
 
-Keep one line in mind while you work: what you are doing right now, and until when. Bind the `backlog.focus` action to a key, press it, type the line and the minutes (default 60):
+Keep one or two lines in mind while you work: what you are doing right now, and until when. Bind the `backlog.focus` action to a key, press it, and answer the same questions every time: line 1 and its minutes (default 60), then line 2 and its minutes. Enter keeps a line as it is, `-` clears it.
 
 ```toml
 [[keys.command]]
@@ -48,17 +48,18 @@ command = "backlog.focus"
 description = "backlog: set or clear the focus line"
 ```
 
-The line becomes the first row of the agents list, above every mark:
+Each line becomes a row at the top of the agents list, line 1 first, above every mark:
 
 ```
 🎯 ~15:00 finish the release notes   ← always first (the full line is on the row below)
+🎯 ~16:30 send the invoice
 🔴 fix prod
 🟡 review PR
 ```
 
-When the time is up it turns into `🎯⏰ …`. The tab name starts with the time, and the whole line goes in the agent name on the second line of the row, so a narrow sidebar cuts as little as possible. Press the key again to change it, keep it with a new time, or type `-` to clear it. Closing its tab clears it too.
+When the time is up it turns into `🎯⏰ …`. The tab name starts with the time, and the whole line goes in the agent name on the second line of the row, so a narrow sidebar cuts as little as possible. Press the key again to change a line, give it a new time, or type `-` to clear it. Closing its tab clears that line too.
 
-The line lives in its own tab, where a small watcher keeps it listed and updates the name. The text is stored in `focus.json` in the plugin's config directory (past lines go to `focus-history.jsonl`), and the tab is rebuilt when the herdr server starts. Only tabs the plugin created are renamed or closed; a tab you name `🎯 …` yourself is just sorted first.
+Each line lives in its own tab, where a small watcher keeps it listed and updates the name. The text is stored in `focus.json` in the plugin's config directory (past lines go to `focus-history.jsonl`), and the tab is rebuilt when the herdr server starts. Only tabs the plugin created are renamed or closed; a tab you name `🎯 …` yourself is just sorted first.
 
 ## Install
 
