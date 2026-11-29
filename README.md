@@ -63,13 +63,17 @@ description = "backlog: set or clear the focus line"
 Each line becomes a row at the top of the agents list, line 1 first, above every mark:
 
 ```
-🎯 ~15:00 finish the release notes   ← always first (the full line is on the row below)
-🎯 ~Fri 12/4 write the spec          ← due another day: the day, and the time when you gave one
+🎯 ~15:00                            ← always first: when it is due
+  finish the release notes           ← the line itself, on the second row
+🎯 ~Fri                              ← due this Friday: the weekday within a week, the date (~12/11) further ahead
+  write the spec
 🔴 fix prod
 🟡 review PR
 ```
 
-When the time is up it turns into `🎯⏰ …`. The tab name starts with the time, and the whole line goes in the agent name on the second line of the row, so a narrow sidebar cuts as little as possible. Press the key again to change a line, give it a new time, or type `-` to clear it. Closing its tab clears that line too.
+The sidebar has room for about 12 columns, so the weekday is short. To show it another way, put seven lines (Monday first) in `weekdays.txt` in the plugin's config directory, for example `月` `火` `水` `木` `金` `土` `日`; those names are also accepted as input.
+
+When the time is up it turns into `🎯⏰ …`. The tab name is only the due time, and the whole line goes in the agent name on the second line of the row, so a narrow sidebar shows each once. Press the key again to change a line, give it a new time, or type `-` to clear it. Closing its tab clears that line too.
 
 Each line lives in its own tab, where a small watcher keeps it listed and updates the name. The text is stored in `focus.json` in the plugin's config directory (past lines go to `focus-history.jsonl`), and the tab is rebuilt when the herdr server starts. Only tabs the plugin created are renamed or closed; a tab you name `🎯 …` yourself is just sorted first.
 

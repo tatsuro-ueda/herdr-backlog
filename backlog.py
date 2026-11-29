@@ -269,7 +269,7 @@ FOCUS_MAX_MIN = 24 * 60  # longest time given in minutes
 FOCUS_MAX_DAYS = 366  # furthest time or day given as a date or weekday
 FOCUS_TICK = 30  # seconds between watcher checks
 FOCUS_SLOTS = (1, 2)  # up to two focus lines; 1 is listed first
-FOCUS_WATCH_VERSION = 2  # raise when the watcher must be restarted to show a line right (2: times days ahead)
+FOCUS_WATCH_VERSION = 5  # raise when the watcher must be restarted to show a line right (2: days ahead, 3: shorter, 4: weekdays.txt, 5: due only)
 ZERO_WIDTH = {"‍", "​", "‌", "︎", "️"}
 
 
@@ -391,29 +391,37 @@ def focus_overdue(data: dict, now: float | None = None) -> bool:
 
 
 def focus_label(data: dict, now: float | None = None) -> str:
-    """Tab name: the time comes first, so it survives the sidebar cutting the end off.
-    The full line goes to the agent row underneath (focus_display)."""
-    text = clip(" ".join(str(data["text"]).split()), FOCUS_COLS)
+    """Tab name: only when it is due. The line itself is on the row underneath
+    (focus_display), so the narrow first row is not spent on it twice."""
     mark = FOCUS_MARK + ("⏰" if focus_overdue(data, now) else "")
     until = data.get("until")
     if until is not None:
-        return f"{mark} ~{until_text(until, now)} {text}"
-    return f"{mark} {text}"
+        return f"{mark} ~{until_text(until, now)}"
+    return f"{mark} {clip(' '.join(str(data['text']).split()), FOCUS_COLS)}"
 
 
-WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+DEFAULT_WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 END_OF_DAY = (23, 59)  # a day or weekday given without a time means the end of that day
 
 
+def weekday_names() -> list[str]:
+    """Monday first. weekdays.txt in the config dir (seven lines, e.g. 月 … 日) replaces them."""
+    names = load_list("weekdays.txt", DEFAULT_WEEKDAYS)
+    return names if len(names) == 7 else DEFAULT_WEEKDAYS
+
+
 def until_text(until: float, now: float | None = None) -> str:
-    """Short form for the tab name: `17:00` today, `Fri 12/4` for the end of a day,
-    `Fri 12/4 17:00` for a time on another day."""
-    lt, ln = time.localtime(until), time.localtime(now or time.time())
+    """Short form for the tab name, which has room for about 12 columns:
+    `17:00` today, `Fri` / `Fri 17:00` within the coming week (the weekday is enough),
+    `12/11` / `12/11 17:00` further ahead or already past."""
+    lt = time.localtime(until)
+    due = datetime.date(lt.tm_year, lt.tm_mon, lt.tm_mday)
+    ahead = (due - datetime.date.fromtimestamp(time.time() if now is None else now)).days
     hm = f"{lt.tm_hour:02d}:{lt.tm_min:02d}"
     end_of_day = (lt.tm_hour, lt.tm_min) == END_OF_DAY
-    if (lt.tm_year, lt.tm_yday) == (ln.tm_year, ln.tm_yday) and not end_of_day:
+    if ahead == 0 and not end_of_day:
         return hm
-    day = f"{WEEKDAY_NAMES[lt.tm_wday]} {lt.tm_mon}/{lt.tm_mday}"
+    day = weekday_names()[lt.tm_wday] if 0 <= ahead <= 6 else f"{lt.tm_mon}/{lt.tm_mday}"
     return day if end_of_day else f"{day} {hm}"
 
 
@@ -478,11 +486,12 @@ def _parse_day(raw: str, today: datetime.date) -> datetime.date | None:
     nxt = None if week else _NEXT.match(raw)
     name = raw[(week or nxt).end():] if (week or nxt) else raw
     name = re.sub(r"曜日?$", "", name)
-    if name not in _WEEKDAYS:
+    known = {**{n.lower(): i for i, n in enumerate(weekday_names())}, **_WEEKDAYS}
+    if name not in known:
         return None
     if week:  # 来週の金曜: that day in the coming Monday-to-Sunday week
-        return today + datetime.timedelta(days=7 - today.weekday() + _WEEKDAYS[name])
-    ahead = (_WEEKDAYS[name] - today.weekday()) % 7  # 0 = today: "by Friday" said on Friday means today
+        return today + datetime.timedelta(days=7 - today.weekday() + known[name])
+    ahead = (known[name] - today.weekday()) % 7  # 0 = today: "by Friday" said on Friday means today
     if nxt and ahead == 0:
         ahead = 7
     return today + datetime.timedelta(days=ahead)
@@ -664,6 +673,39 @@ def focus_edit() -> int:
             except (EOFError, KeyboardInterrupt):
                 pass
         return 1 if exc.code not in (0, None) else 0
+    except Exception:  # an unexpected error: keep the popup open so it can be read
+        import traceback
+        text = traceback.format_exc()
+        print("\n" + text + "\n  something went wrong (also in focus-error.log). Press Enter to close.")
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            with (CONFIG_DIR / "focus-error.log").open("a", encoding="utf-8") as fh:
+                fh.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+            input()
+        except (OSError, EOFError, KeyboardInterrupt):
+            pass
+        return 1
+
+
+def prepare_tty() -> None:
+    """Make typing Japanese (or any multi-byte text) safe in the popup.
+    The popup's terminal erases one byte per Backspace unless IUTF8 is on, which leaves half a
+    character behind (fixing an IME conversion did this, and input() crashed). Turn IUTF8 on,
+    and read what still arrives broken as U+FFFD instead of crashing."""
+    try:
+        sys.stdin.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    try:
+        import termios
+        fd = sys.stdin.fileno()
+        flag = getattr(termios, "IUTF8", 0x4000 if sys.platform == "darwin" else 0)  # macOS has it, Python names it only on Linux
+        if flag and os.isatty(fd):
+            attrs = termios.tcgetattr(fd)
+            attrs[0] |= flag
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except Exception:  # termios missing, not a tty, a terminal that refuses: keep the default
+        pass
 
 
 UNTIL_HELP = "minutes (30, 90m, 1.5h), a time (17:00), a day (12/4, fri, 金曜, 次の金曜) or both (fri 17:00)"
@@ -681,6 +723,7 @@ def focus_edit_inner() -> int:
     """Up to two focus lines. The same questions every time: line 1, then line 2.
     Enter keeps a line as it is, `-` clears it. Each line is saved as soon as it is answered,
     so stopping at line 2 keeps line 1. Lines left as they are get their tab checked."""
+    prepare_tty()
     cur = {i["slot"]: i for i in focus_load_all()}
     print("Focus: up to two lines to keep in mind, pinned at the top of the agents list.\n")
     for slot in FOCUS_SLOTS:
@@ -691,7 +734,7 @@ def focus_edit_inner() -> int:
     try:
         for slot in FOCUS_SLOTS:
             old = cur.get(slot)
-            text = " ".join(input(f"  Focus {slot}> ").split())
+            text = " ".join(input(f"  Focus {slot}> ").replace("\ufffd", "").split())
             if text == "-":
                 if old:
                     focus_log("clear", old)
@@ -791,7 +834,7 @@ def focus_watch(pane_id: str, slot: int = 1) -> int:
             left = time_left(data)
             due = time.localtime(data["until"]) if left is not None else None
             when = "" if due is None else (
-                f"until {WEEKDAY_NAMES[due.tm_wday]} {due.tm_mon}/{due.tm_mday} {due.tm_hour:02d}:{due.tm_min:02d}  "
+                f"until {weekday_names()[due.tm_wday]} {due.tm_mon}/{due.tm_mday} {due.tm_hour:02d}:{due.tm_min:02d}  "
                 + (f"({left})" if left != "time is up" else "⏰ time is up"))
             print(f"\033[2J\033[H\n  {FOCUS_MARK} {slot}  {data['text']}\n\n  {when}\n\n  change or clear it with the backlog.focus action")
         except KeyboardInterrupt:
