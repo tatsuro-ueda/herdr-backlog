@@ -19,7 +19,7 @@ Commands:
   off      clear the view and every token                          (action)
   status   print the current order                                 (popup pane)
   fork     fork the focused Claude Code conversation into a new tab (action)
-  focus-edit     ask for the focus line and its minutes, then pin it      (popup pane)
+  focus-edit     ask for the focus line and until when, then pin it       (popup pane)
   focus-watch    keep the focus tab alive, mark it ⏰ when time is up       (runs in the focus tab)
   focus-restore  rebuild the focus tab after a herdr restart               (startup)
   focus-closed   forget the focus when you close its tab by hand          (tab.closed)
@@ -28,8 +28,10 @@ Python 3.9+ standard library only.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -263,17 +265,19 @@ FOCUS_AGENT = "focus"  # agent label of the focus pane
 FOCUS_SOURCE = "backlog-focus"
 FOCUS_COLS = 30  # display columns kept from the text; the sidebar is narrow
 FOCUS_DEFAULT_MIN = 60
-FOCUS_MAX_MIN = 24 * 60
+FOCUS_MAX_MIN = 24 * 60  # longest time given in minutes
+FOCUS_MAX_DAYS = 366  # furthest time or day given as a date or weekday
 FOCUS_TICK = 30  # seconds between watcher checks
 FOCUS_SLOTS = (1, 2)  # up to two focus lines; 1 is listed first
+FOCUS_WATCH_VERSION = 2  # raise when the watcher must be restarted to show a line right (2: times days ahead)
 ZERO_WIDTH = {"‍", "​", "‌", "︎", "️"}
 
 
 def valid_until(value: object) -> float | None:
-    """A finite epoch time within a day or so of now; anything else counts as no time."""
+    """A finite epoch time within a year or so of now; anything else counts as no time."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if value != value or abs(value - time.time()) > 2 * FOCUS_MAX_MIN * 60:
+    if value != value or abs(value - time.time()) > (FOCUS_MAX_DAYS + 1) * 86400:
         return None
     return float(value)
 
@@ -393,8 +397,24 @@ def focus_label(data: dict, now: float | None = None) -> str:
     mark = FOCUS_MARK + ("⏰" if focus_overdue(data, now) else "")
     until = data.get("until")
     if until is not None:
-        return f"{mark} ~{time.strftime('%H:%M', time.localtime(until))} {text}"
+        return f"{mark} ~{until_text(until, now)} {text}"
     return f"{mark} {text}"
+
+
+WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+END_OF_DAY = (23, 59)  # a day or weekday given without a time means the end of that day
+
+
+def until_text(until: float, now: float | None = None) -> str:
+    """Short form for the tab name: `17:00` today, `Fri 12/4` for the end of a day,
+    `Fri 12/4 17:00` for a time on another day."""
+    lt, ln = time.localtime(until), time.localtime(now or time.time())
+    hm = f"{lt.tm_hour:02d}:{lt.tm_min:02d}"
+    end_of_day = (lt.tm_hour, lt.tm_min) == END_OF_DAY
+    if (lt.tm_year, lt.tm_yday) == (ln.tm_year, ln.tm_yday) and not end_of_day:
+        return hm
+    day = f"{WEEKDAY_NAMES[lt.tm_wday]} {lt.tm_mon}/{lt.tm_mday}"
+    return day if end_of_day else f"{day} {hm}"
 
 
 def focus_display(data: dict) -> str:
@@ -417,6 +437,97 @@ def parse_minutes(raw: str) -> int | None:
     except (ValueError, OverflowError):
         return -1
     return minutes if 1 <= minutes <= FOCUS_MAX_MIN else -1
+
+
+_WEEKDAYS = {}
+for _i, _names in enumerate((("mon", "monday", "月"), ("tue", "tues", "tuesday", "火"), ("wed", "wednesday", "水"),
+                             ("thu", "thur", "thurs", "thursday", "木"), ("fri", "friday", "金"),
+                             ("sat", "saturday", "土"), ("sun", "sunday", "日"))):
+    for _n in _names:
+        _WEEKDAYS[_n] = _i
+_TIME_RE = r"(?P<h>\d{1,2})(?::(?P<m>\d{2})|時(?:(?P<jm>\d{1,2})分|(?P<half>半))?)"
+_TRAILING_TIME = re.compile(r"^(?P<day>.*?)[\s,]*" + _TIME_RE + r"$")
+_FULL_DATE = re.compile(r"^(?P<y>\d{4})(?:[-/]|年)(?P<mo>\d{1,2})(?:[-/]|月)(?P<d>\d{1,2})日?$")
+_SHORT_DATE = re.compile(r"^(?P<mo>\d{1,2})(?:/|月)(?P<d>\d{1,2})日?$")
+_NEXT = re.compile(r"^(?:next\s*|次の?)")
+_NEXT_WEEK = re.compile(r"^来週の?")
+PAST_DATE_DAYS = 31  # a date this recently past is a slip, not next year's
+
+
+def _parse_day(raw: str, today: datetime.date) -> datetime.date | None:
+    """`12/4`, `12月4日`, `2026-12-04`, `fri`, `金曜`, `次の金曜`, `today`, `明日` → a date, else None."""
+    if raw in ("today", "今日"):
+        return today
+    if raw in ("tomorrow", "明日"):
+        return today + datetime.timedelta(days=1)
+    try:
+        m = _FULL_DATE.match(raw)
+        if m:
+            return datetime.date(int(m["y"]), int(m["mo"]), int(m["d"]))
+        m = _SHORT_DATE.match(raw)
+        if m:
+            day = datetime.date(today.year, int(m["mo"]), int(m["d"]))
+            if day >= today:
+                return day
+            if (today - day).days <= PAST_DATE_DAYS:
+                return None  # yesterday's date typed by mistake: ask again rather than wait a year
+            return datetime.date(today.year + 1, day.month, day.day)
+    except ValueError:  # 2/30, or 2/29 moved to a year without it
+        return None
+    week = _NEXT_WEEK.match(raw)
+    nxt = None if week else _NEXT.match(raw)
+    name = raw[(week or nxt).end():] if (week or nxt) else raw
+    name = re.sub(r"曜日?$", "", name)
+    if name not in _WEEKDAYS:
+        return None
+    if week:  # 来週の金曜: that day in the coming Monday-to-Sunday week
+        return today + datetime.timedelta(days=7 - today.weekday() + _WEEKDAYS[name])
+    ahead = (_WEEKDAYS[name] - today.weekday()) % 7  # 0 = today: "by Friday" said on Friday means today
+    if nxt and ahead == 0:
+        ahead = 7
+    return today + datetime.timedelta(days=ahead)
+
+
+def parse_until(raw: str, now: float | None = None) -> int | None:
+    """When the focus line is due, as an epoch time. '' → None (default), unreadable → -1.
+
+    minutes  `30` `90m` `1.5h`           from now, up to a day
+    a time   `17:00` `17時` `17時30分`     today, or tomorrow when it has passed
+    a day    `12/4` `12月4日` `2026-12-04` `fri` `金曜` `次の金曜` `明日`   the end of that day
+    both     `fri 17:00` `12/4 15時`
+    """
+    now = time.time() if now is None else now
+    text = unicodedata.normalize("NFKC", raw).strip().lower()
+    text = re.sub(r"\s*(まで|until|by)$", "", text).strip()
+    text = re.sub(r"^(until|by)\s+", "", text)
+    if not text:
+        return None
+    minutes = parse_minutes(text)
+    if minutes not in (None, -1):
+        return int(now + minutes * 60)
+    current = datetime.datetime.fromtimestamp(now)
+    hour = minute = None
+    m = _TRAILING_TIME.match(text)
+    if m:
+        hour = int(m["h"])
+        minute = 30 if m["half"] else int(m["m"] or m["jm"] or 0)
+        if hour > 23 or minute > 59:
+            return -1
+        text = m["day"].strip()
+    if text:
+        day = _parse_day(text, current.date())
+        if day is None:
+            return -1
+    else:  # a time alone: today, or tomorrow once it has passed
+        day = current.date()
+        if (hour, minute) <= (current.hour, current.minute):
+            day += datetime.timedelta(days=1)
+    if hour is None:
+        hour, minute = END_OF_DAY
+    due = datetime.datetime(day.year, day.month, day.day, hour, minute).timestamp()
+    if due <= now or due - now > FOCUS_MAX_DAYS * 86400:
+        return -1
+    return int(due)
 
 
 def watcher_panes() -> list[dict]:
@@ -455,6 +566,20 @@ def start_watcher(pane_id: str, slot: int) -> None:
         die(f"cannot start the focus watcher: {(proc.stderr or proc.stdout).strip()[:200]}")
 
 
+def watch_file(slot: int) -> Path:
+    return CONFIG_DIR / f".watch-{slot}.json"
+
+
+def watcher_current(pane_id: str, slot: int) -> bool:
+    """True when the watcher in this pane runs this version. A watcher keeps the code it
+    started with, so after an update an old one would keep renaming the tab its old way."""
+    try:
+        data = json.loads(watch_file(slot).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("pane") == pane_id and data.get("version") == FOCUS_WATCH_VERSION
+
+
 def ensure_focus_tab(item: dict, workspace: str | None = None) -> dict:
     """Make sure exactly one of our tabs shows this focus line, with its watcher running.
     Extra tabs of this slot are closed. Saves the slot with its live tab."""
@@ -464,6 +589,8 @@ def ensure_focus_tab(item: dict, workspace: str | None = None) -> dict:
     ours = [t for t in item.get("tabs", []) if t in alive]
     watched = {p["tab_id"]: p["pane_id"] for p in watcher_panes()}
     keep = next((t for t in ours if t in watched), None) or (ours[0] if ours else None)
+    if keep in watched and not watcher_current(watched[keep], slot):
+        keep = None  # an old watcher: open a fresh tab, the old one is closed below
     if keep is None:
         ws = workspace or item.get("workspace_id") or context_workspace()
         args = ["tab", "create", "--label", label] + (["--workspace", ws] if ws else [])
@@ -505,16 +632,25 @@ def close_item_tabs(item: dict | None) -> int:
     return len(mine)
 
 
-def minutes_left(data: dict) -> int | None:
+def time_left(data: dict, now: float | None = None) -> str | None:
+    """`25 min left`, `4 days left`, `time is up`, or None when there is no time."""
     until = data.get("until")
-    return None if until is None else int((until - time.time()) // 60)
+    if until is None:
+        return None
+    secs = until - (time.time() if now is None else now)
+    if secs < 0:
+        return "time is up"
+    if secs < 86400:
+        return f"{int(secs // 60)} min left"
+    days = int(secs // 86400)
+    return f"{days} day{'s' if days > 1 else ''} left"
 
 
 def describe(item: dict | None) -> str:
     if not item:
         return "(none)"
-    left = minutes_left(item)
-    return item["text"] + ("" if left is None else f"  ({left} min left)" if left >= 0 else "  (time is up)")
+    left = time_left(item)
+    return item["text"] + ("" if left is None else f"  (until {until_text(item['until'])}, {left})")
 
 
 def focus_edit() -> int:
@@ -530,12 +666,15 @@ def focus_edit() -> int:
         return 1 if exc.code not in (0, None) else 0
 
 
-def ask_minutes(label: str, default: str) -> int | None:
+UNTIL_HELP = "minutes (30, 90m, 1.5h), a time (17:00), a day (12/4, fri, 金曜, 次の金曜) or both (fri 17:00)"
+
+
+def ask_until(label: str, default: str) -> int | None:
     while True:
-        minutes = parse_minutes(input(f"  Minutes {label} (Enter = {default})> "))
-        if minutes != -1:
-            return minutes
-        print(f"  a number of minutes from 1 to {FOCUS_MAX_MIN}, like 30, 90 or 1h")
+        until = parse_until(input(f"  Until {label} (Enter = {default})> "))
+        if until != -1:
+            return until
+        print(f"  {UNTIL_HELP}; up to {FOCUS_MAX_MIN // 60} hours in minutes, or a time within {FOCUS_MAX_DAYS} days")
 
 
 def focus_edit_inner() -> int:
@@ -546,7 +685,8 @@ def focus_edit_inner() -> int:
     print("Focus: up to two lines to keep in mind, pinned at the top of the agents list.\n")
     for slot in FOCUS_SLOTS:
         print(f"  {slot}: {describe(cur.get(slot))}")
-    print("\n  Enter = keep   - = clear\n")
+    print("\n  Enter = keep   - = clear")
+    print(f"  until: {UNTIL_HELP}\n")
     ws = context_workspace()
     try:
         for slot in FOCUS_SLOTS:
@@ -561,8 +701,8 @@ def focus_edit_inner() -> int:
             if not text and not old:
                 continue
             same = old is not None and (not text or text == old["text"])
-            minutes = ask_minutes(str(slot), "keep the time" if same else str(FOCUS_DEFAULT_MIN))
-            if same and minutes is None:
+            until = ask_until(str(slot), "keep the time" if same else f"{FOCUS_DEFAULT_MIN} min")
+            if same and until is None:
                 ensure_focus_tab(dict(old))  # nothing to change: just make sure its row is there
                 continue
             now = time.time()
@@ -572,7 +712,7 @@ def focus_edit_inner() -> int:
                 if old:
                     focus_log("replace", old)
                 item = {"text": text, "set_at": int(now), "tabs": old["tabs"] if old else [], "slot": slot}
-            item["until"] = int(now + (minutes if minutes is not None else FOCUS_DEFAULT_MIN) * 60)
+            item["until"] = until if until is not None else int(now + FOCUS_DEFAULT_MIN * 60)
             item.setdefault("workspace_id", ws)
             focus_log("set", item)
             ensure_focus_tab(item)
@@ -622,6 +762,11 @@ def focus_watch(pane_id: str, slot: int = 1) -> int:
         subprocess.run([HERDR, "pane", "report-metadata", pane_id, "--source", FOCUS_SOURCE,
                         "--display-agent", text], capture_output=True, text=True)
 
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        watch_file(slot).write_text(json.dumps({"pane": pane_id, "version": FOCUS_WATCH_VERSION}), encoding="utf-8")
+    except OSError:
+        pass
     report()
     while True:
         try:
@@ -643,10 +788,11 @@ def focus_watch(pane_id: str, slot: int = 1) -> int:
             tab = cli_json("tab", "get", tab_id).get("tab", {}) if tab_id else {}
             if tab and tab.get("label") != label:
                 cli_json("tab", "rename", tab_id, label)
-            left = minutes_left(data)
-            when = "" if left is None else (
-                f"until {time.strftime('%H:%M', time.localtime(data['until']))}  "
-                + (f"({left} min left)" if left >= 0 else "⏰ time is up"))
+            left = time_left(data)
+            due = time.localtime(data["until"]) if left is not None else None
+            when = "" if due is None else (
+                f"until {WEEKDAY_NAMES[due.tm_wday]} {due.tm_mon}/{due.tm_mday} {due.tm_hour:02d}:{due.tm_min:02d}  "
+                + (f"({left})" if left != "time is up" else "⏰ time is up"))
             print(f"\033[2J\033[H\n  {FOCUS_MARK} {slot}  {data['text']}\n\n  {when}\n\n  change or clear it with the backlog.focus action")
         except KeyboardInterrupt:
             return 0

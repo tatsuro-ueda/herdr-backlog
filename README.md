@@ -38,7 +38,19 @@ The new tab runs a normal `claude` in your shell, so anything your shell puts in
 
 ## Focus line
 
-Keep one or two lines in mind while you work: what you are doing right now, and until when. Bind the `backlog.focus` action to a key, press it, and answer the same questions every time: line 1 and its minutes (default 60), then line 2 and its minutes. Enter keeps a line as it is, `-` clears it.
+Keep one or two lines in mind while you work: what you are doing right now, and until when. Bind the `backlog.focus` action to a key, press it, and answer the same questions every time: line 1 and until when (default 60 minutes), then line 2 and until when. Enter keeps a line as it is, `-` clears it.
+
+"Until when" can be any of these, so a line can stay for days (up to a year):
+
+| you type | due |
+| --- | --- |
+| `30` `90m` `1.5h` | that many minutes from now (up to a day) |
+| `17:00` `17時` `17時30分` | today at that time, or tomorrow once it has passed |
+| `12/4` `12月4日` `2026-12-04` | the end of that day (a day without a year that is more than a month past means next year; a more recent one is asked again) |
+| `fri` `friday` `金` `金曜` `明日` | the end of the nearest such day (today, if today is Friday) |
+| `next fri` `次の金曜` | the same, but a week later when today is Friday |
+| `来週の金曜` | Friday of the coming Monday-to-Sunday week |
+| `fri 17:00` `12/4 15時` | that day at that time |
 
 ```toml
 [[keys.command]]
@@ -52,7 +64,7 @@ Each line becomes a row at the top of the agents list, line 1 first, above every
 
 ```
 🎯 ~15:00 finish the release notes   ← always first (the full line is on the row below)
-🎯 ~16:30 send the invoice
+🎯 ~Fri 12/4 write the spec          ← due another day: the day, and the time when you gave one
 🔴 fix prod
 🟡 review PR
 ```
