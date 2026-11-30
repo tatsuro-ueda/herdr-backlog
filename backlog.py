@@ -261,6 +261,7 @@ def status() -> int:
 
 FOCUS_FILE = CONFIG_DIR / "focus.json"
 FOCUS_LOG = CONFIG_DIR / "focus-history.jsonl"
+FOCUS_SPACE_FILE = CONFIG_DIR / ".focus-space.json"  # id of the space made for focus-space.txt
 FOCUS_AGENT = "focus"  # agent label of the focus pane
 FOCUS_SOURCE = "backlog-focus"
 FOCUS_COLS = 30  # display columns kept from the text; the sidebar is narrow
@@ -417,7 +418,7 @@ def focus_key() -> str:
     path = Path(os.environ.get("HERDR_CONFIG_PATH") or base / "herdr" / "config.toml")
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return ""
     for block in re.split(r"(?m)^\s*\[\[keys\.command\]\]\s*$", text)[1:]:
         block = re.split(r"(?m)^\s*\[", block)[0]  # stop at the next table
@@ -630,11 +631,38 @@ def focus_space() -> tuple[str | None, dict | None]:
     label = focus_space_label()
     if not label:
         return None, None
-    for ws in cli_json("workspace", "list").get("workspaces", []):
-        if ws.get("label") == label:
-            return ws.get("workspace_id"), None
+    spaces = cli_json("workspace", "list").get("workspaces", [])
+    try:
+        saved = json.loads(FOCUS_SPACE_FILE.read_text(encoding="utf-8")).get("workspace_id")
+    except (OSError, ValueError, AttributeError):
+        saved = None
+    found = next((w.get("workspace_id") for w in spaces if saved and w.get("workspace_id") == saved), None) \
+        or next((w.get("workspace_id") for w in spaces if bare(w.get("label") or "") == bare(label)), None)
+    if found:
+        if found != saved:
+            save_focus_space(found)
+        return found, None
     created = cli_json("workspace", "create", "--label", label, "--no-focus")
-    return (created.get("workspace") or {}).get("workspace_id"), created.get("root_pane")
+    space = (created.get("workspace") or {}).get("workspace_id")
+    root = created.get("root_pane") or {}
+    if not space or not root.get("tab_id") or not root.get("pane_id"):
+        if root.get("tab_id"):
+            subprocess.run([HERDR, "tab", "close", root["tab_id"]], capture_output=True, text=True)
+        die("the new focus space has no tab")
+    save_focus_space(space)
+    return space, root
+
+
+def save_focus_space(space: str) -> None:
+    try:
+        FOCUS_SPACE_FILE.write_text(json.dumps({"workspace_id": space}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def bare(text: str) -> str:
+    """The text without invisible characters (variation selectors, joiners) and outer spaces."""
+    return "".join(ch for ch in text if ch not in ZERO_WIDTH).strip()
 
 
 def ensure_focus_tab(item: dict, workspace: str | None = None) -> dict:
@@ -652,8 +680,12 @@ def ensure_focus_tab(item: dict, workspace: str | None = None) -> dict:
     if keep is not None and space and tab_workspace(keep) != space:
         keep = None  # focus-space.txt was set after this tab opened: move it to that space
     if keep is None and root:
-        keep, pane_id = root.get("tab_id"), root.get("pane_id")  # the tab the new space came with
-        cli_json("tab", "rename", keep, label)
+        keep, pane_id = root["tab_id"], root["pane_id"]  # the tab the new space came with
+        try:
+            cli_json("tab", "rename", keep, label)
+        except SystemExit:
+            subprocess.run([HERDR, "tab", "close", keep], capture_output=True, text=True)
+            raise
     elif keep is None:
         ws = space or workspace or item.get("workspace_id") or context_workspace()
         args = ["tab", "create", "--label", label] + (["--workspace", ws] if ws else [])
@@ -833,7 +865,7 @@ def focus_restore() -> int:
     for item in items:
         try:
             ensure_focus_tab(item)
-        except SystemExit:
+        except (SystemExit, Exception):
             pass  # the message is in the plugin log; still try the other slot
     close_orphan_watchers()
     if items:
