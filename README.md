@@ -73,6 +73,20 @@ Each line becomes a row at the top of the agents list, line 1 first, above every
 
 The sidebar has room for about 12 columns, so the weekday is short. To show it another way, put seven lines (Monday first) in `weekdays.txt` in the plugin's config directory, for example `月` `火` `水` `木` `金` `土` `日`; those names are also accepted as input.
 
+The focus tab shows the key bound to `backlog.focus` (read from herdr's `config.toml`), e.g. `to change it, press prefix + t`.
+
+The first row also shows the space the tab opened in (`Business_documents · 🎯 ~Fri`). To hide it, give the focus tabs a space of their own: put one line, e.g. `🎯`, in `focus-space.txt` in the plugin's config directory, and hide that space name on the agent rows. herdr's row rules only see the value of their own token, so this is the way to hide it on the focus rows only:
+
+```toml
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", { token = "workspace", rules = [{ equals = "🎯", hide = true }] }, "tab"],
+  ["agent"],
+]
+```
+
+The space appears under the machine with the 🎯 tabs in it. herdr reads `rows` only when it starts, so restart herdr to see the change.
+
 When the time is up it turns into `🎯⏰ …`. The tab name is only the due time, and the whole line goes in the agent name on the second line of the row, so a narrow sidebar shows each once. Press the key again to change a line, give it a new time, or type `-` to clear it. Closing its tab clears that line too.
 
 Each line lives in its own tab, where a small watcher keeps it listed and updates the name. The text is stored in `focus.json` in the plugin's config directory (past lines go to `focus-history.jsonl`), and the tab is rebuilt when the herdr server starts. Only tabs the plugin created are renamed or closed; a tab you name `🎯 …` yourself is just sorted first.

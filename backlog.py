@@ -414,8 +414,9 @@ def focus_key() -> str:
     """The key bound to backlog.focus in herdr's config.toml (e.g. `prefix + t`), or "" when none is found.
     A plain text scan of the [[keys.command]] blocks; Python 3.9 has no tomllib."""
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    path = Path(os.environ.get("HERDR_CONFIG_PATH") or base / "herdr" / "config.toml")
     try:
-        text = (base / "herdr" / "config.toml").read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
     except OSError:
         return ""
     for block in re.split(r"(?m)^\s*\[\[keys\.command\]\]\s*$", text)[1:]:
@@ -569,6 +570,10 @@ def tab_ids() -> set[str]:
     return {t["tab_id"] for t in cli_json("tab", "list").get("tabs", [])}
 
 
+def tab_workspace(tab_id: str) -> str | None:
+    return next((t.get("workspace_id") for t in cli_json("tab", "list").get("tabs", []) if t.get("tab_id") == tab_id), None)
+
+
 def context_workspace() -> str | None:
     """The workspace the popup was opened from, if herdr told us."""
     try:
@@ -611,6 +616,27 @@ def watcher_current(pane_id: str, slot: int) -> bool:
     return isinstance(data, dict) and data.get("pane") == pane_id and data.get("version") == FOCUS_WATCH_VERSION
 
 
+def focus_space_label() -> str:
+    """The name of a space of its own for the focus tabs, from focus-space.txt in the config dir
+    (one line, e.g. 🎯). Empty: the tabs open in the space the popup was opened from.
+    With its own space, a rule in config.toml can hide that space name on the focus rows only."""
+    names = load_list("focus-space.txt", [])
+    return names[0] if names else ""
+
+
+def focus_space() -> tuple[str | None, dict | None]:
+    """(workspace id, root pane of a space just created) for the focus space, or (None, None) when
+    focus-space.txt is not set. A new space comes with a tab of its own; the caller uses it."""
+    label = focus_space_label()
+    if not label:
+        return None, None
+    for ws in cli_json("workspace", "list").get("workspaces", []):
+        if ws.get("label") == label:
+            return ws.get("workspace_id"), None
+    created = cli_json("workspace", "create", "--label", label, "--no-focus")
+    return (created.get("workspace") or {}).get("workspace_id"), created.get("root_pane")
+
+
 def ensure_focus_tab(item: dict, workspace: str | None = None) -> dict:
     """Make sure exactly one of our tabs shows this focus line, with its watcher running.
     Extra tabs of this slot are closed. Saves the slot with its live tab."""
@@ -622,17 +648,28 @@ def ensure_focus_tab(item: dict, workspace: str | None = None) -> dict:
     keep = next((t for t in ours if t in watched), None) or (ours[0] if ours else None)
     if keep in watched and not watcher_current(watched[keep], slot):
         keep = None  # an old watcher: open a fresh tab, the old one is closed below
-    if keep is None:
-        ws = workspace or item.get("workspace_id") or context_workspace()
+    space, root = focus_space() if keep is None or focus_space_label() else (None, None)
+    if keep is not None and space and tab_workspace(keep) != space:
+        keep = None  # focus-space.txt was set after this tab opened: move it to that space
+    if keep is None and root:
+        keep, pane_id = root.get("tab_id"), root.get("pane_id")  # the tab the new space came with
+        cli_json("tab", "rename", keep, label)
+    elif keep is None:
+        ws = space or workspace or item.get("workspace_id") or context_workspace()
         args = ["tab", "create", "--label", label] + (["--workspace", ws] if ws else [])
         created = cli_json(*args)
         keep = (created.get("tab") or {}).get("tab_id")
         pane_id = (created.get("root_pane") or {}).get("pane_id")
-        if not keep or not pane_id:
+    else:
+        pane_id = None
+    if pane_id:
+        if not keep:
             die("the new focus tab has no pane")
         item["tabs"] = [keep]
         focus_put(item, slot)
         start_watcher(pane_id, slot)
+    elif keep is None:
+        die("the new focus tab has no pane")
     else:
         item["tabs"] = [keep]
         focus_put(item, slot)
