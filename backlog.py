@@ -269,7 +269,7 @@ FOCUS_MAX_MIN = 24 * 60  # longest time given in minutes
 FOCUS_MAX_DAYS = 366  # furthest time or day given as a date or weekday
 FOCUS_TICK = 30  # seconds between watcher checks
 FOCUS_SLOTS = (1, 2)  # up to two focus lines; 1 is listed first
-FOCUS_WATCH_VERSION = 5  # raise when the watcher must be restarted to show a line right (2: days ahead, 3: shorter, 4: weekdays.txt, 5: due only)
+FOCUS_WATCH_VERSION = 6  # raise when the watcher must be restarted to show a line right (2: days ahead, 3: shorter, 4: weekdays.txt, 5: due only, 6: key hint)
 ZERO_WIDTH = {"‍", "​", "‌", "︎", "️"}
 
 
@@ -408,6 +408,28 @@ def weekday_names() -> list[str]:
     """Monday first. weekdays.txt in the config dir (seven lines, e.g. 月 … 日) replaces them."""
     names = load_list("weekdays.txt", DEFAULT_WEEKDAYS)
     return names if len(names) == 7 else DEFAULT_WEEKDAYS
+
+
+def focus_key() -> str:
+    """The key bound to backlog.focus in herdr's config.toml (e.g. `prefix + t`), or "" when none is found.
+    A plain text scan of the [[keys.command]] blocks; Python 3.9 has no tomllib."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        text = (base / "herdr" / "config.toml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for block in re.split(r"(?m)^\s*\[\[keys\.command\]\]\s*$", text)[1:]:
+        block = re.split(r"(?m)^\s*\[", block)[0]  # stop at the next table
+        if re.search(r'(?m)^\s*command\s*=\s*"backlog\.focus"', block):
+            key = re.search(r'(?m)^\s*key\s*=\s*"([^"]+)"', block)
+            if key:
+                return " + ".join(part.strip() for part in key.group(1).split("+"))
+    return ""
+
+
+def focus_hint() -> str:
+    key = focus_key()
+    return f"to change it, press {key}" if key else "change or clear it with the backlog.focus action"
 
 
 def until_text(until: float, now: float | None = None) -> str:
@@ -836,7 +858,7 @@ def focus_watch(pane_id: str, slot: int = 1) -> int:
             when = "" if due is None else (
                 f"until {weekday_names()[due.tm_wday]} {due.tm_mon}/{due.tm_mday} {due.tm_hour:02d}:{due.tm_min:02d}  "
                 + (f"({left})" if left != "time is up" else "⏰ time is up"))
-            print(f"\033[2J\033[H\n  {FOCUS_MARK} {slot}  {data['text']}\n\n  {when}\n\n  change or clear it with the backlog.focus action")
+            print(f"\033[2J\033[H\n  {FOCUS_MARK} {slot}  {data['text']}\n\n  {when}\n\n  {focus_hint()}")
         except KeyboardInterrupt:
             return 0
         except (SystemExit, Exception) as exc:  # herdr briefly unavailable (update, handoff): try again

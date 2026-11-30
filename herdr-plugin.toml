@@ -1,6 +1,6 @@
 id = "backlog"
 name = "Backlog"
-version = "0.7.0"
+version = "0.7.1"
 min_herdr_version = "0.9.3"
 description = "Sort the agents sidebar by the mark at the start of each tab name: 🐞 → 🔴 → 🐝 → 🟡 → 🪲 → 🟢 → 🚪 → unmarked → ⏳. Rename a tab and it moves. 🔧 tool tabs stay hidden until they need you. Fork a Claude conversation into a new tab so it stays in the list. Pin up to two focus lines (🎯) as the first rows, due in minutes, at a time, or on a day."
 platforms = ["linux", "macos"]
