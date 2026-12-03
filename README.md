@@ -22,6 +22,8 @@ Some agents are tools you keep open all day: a transfer helper, a research assis
 
 The point is one glance. Everything you have running, its status and its priority, is in the agents list, and nothing you need to look at is anywhere else.
 
+![The agents sidebar on the left: two 🎯 focus lines pinned on top, then the tabs in the order of their marks. On the right, the topic tree of the conversation (the companion skill below).](docs/screenshot.png)
+
 ## Fork into a tab
 
 A fork made inside Claude Code runs as a background agent with no pane, so it never shows up in the agents list. Press `prefix+f` (after binding it, below) on a Claude pane instead: the conversation is forked (`claude --resume <id> --fork-session`) into a new tab next to the original. The fork is an agent like any other, with its own status and its own mark, and the original keeps going in its tab.
@@ -112,6 +114,44 @@ herdr plugin install tatsuro-ueda/herdr-backlog
 herdr 0.9.3 or later, Python 3.9 or later (standard library only), Linux or macOS.
 
 If you connect to other machines from the herdr sidebar, install the plugin on each of them too. herdr uses the agent view of the machine that is currently selected, so a machine without the plugin shows herdr's default order.
+
+While you are at it, try the [companion skill](#companion-skill-topic-tree) for Claude Code or Codex: it keeps the tree of your conversation in a pane on the right.
+
+## Companion skill: topic tree
+
+A conversation with an agent branches: a fix, then "by the way…", then a question, then the real goal. `skills/show-topic-tree` keeps that tree in a herdr pane on the right of the conversation, and the agent rewrites it as the talk moves on, so you always see where you are and where to come back to. Marks show whether each change was really committed, merged and pushed.
+
+```
+🗺️ Topic tree
+   indent = how far off topic
+   💾commit 🔀PR 🟣merge
+   📤push 🧹cleanup
+A. Raise 🎯2 to 🎯1 ✅
+    (prefix + u swaps them)
+    done 💾🔀🟣📤🧹
+ └↪ BTW: Mac needs a re-link 💬
+    (new actions need it)
+B. Screenshot in the README ▶️
+    (show what it looks like)
+    done 💾⬜⬜⬜⬜
+⬜ Open: B (PR, merge, push)
+🧭 Now: B, then close it
+```
+
+It is a skill (instructions plus a small Node.js script), not part of the plugin, so install it for your agent yourself:
+
+```sh
+git clone https://github.com/tatsuro-ueda/herdr-backlog.git
+ln -s "$PWD/herdr-backlog/skills/show-topic-tree" ~/.claude/skills/show-topic-tree   # Claude Code
+ln -s "$PWD/herdr-backlog/skills/show-topic-tree" ~/.agents/skills/show-topic-tree   # Codex
+```
+
+Then say "show the topic tree" in a conversation running inside herdr, and "close the topic tree" when done.
+
+- Node.js 18.3 or later. Tested with herdr 0.9.5.
+- The script writes to `~/.local/state/topic-tree/` and talks to the herdr socket, so in a sandbox (Codex's default, for example) let it run outside the sandbox.
+- It never closes a pane it cannot confirm is its own tree. If it stops with "run reset" (a record left over after herdr was closed, for example), `node skills/show-topic-tree/scripts/topic-tree.mjs reset --cwd "$PWD"` forgets the record without touching any pane.
+- Tests: `node --test skills/show-topic-tree/tests/topic-tree.test.mjs`.
 
 ## How it works
 
