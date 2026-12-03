@@ -40,6 +40,8 @@ The new tab runs a normal `claude` in your shell, so anything your shell puts in
 
 Keep one or two lines in mind while you work: what you are doing right now, and until when. Bind the `backlog.focus` action to a key, press it, and answer the same questions every time: line 1 and until when (default 60 minutes), then line 2 and until when. Enter keeps a line as it is, `-` clears it.
 
+To change only line 2, press Enter twice (keeps line 1 and its time), then type line 2.
+
 "Until when" can be any of these, so a line can stay for days (up to a year):
 
 | you type | due |
@@ -73,7 +75,17 @@ Each line becomes a row at the top of the agents list, line 1 first, above every
 
 The sidebar has room for about 12 columns, so the weekday is short. To show it another way, put seven lines (Monday first) in `weekdays.txt` in the plugin's config directory, for example `月` `火` `水` `木` `金` `土` `日`; those names are also accepted as input.
 
-The focus tab shows the key bound to `backlog.focus` (read from herdr's `config.toml`), e.g. `to change it, press prefix + t`.
+To swap lines 1 and 2, bind the `backlog.focus-swap` action. Only the lines and their times move; each tab stays where it is. With only line 2, it becomes line 1.
+
+```toml
+[[keys.command]]
+key = "prefix+u"
+type = "plugin_action"
+command = "backlog.focus-swap"
+description = "backlog: swap focus lines 1 and 2"
+```
+
+The focus tab shows the keys bound to `backlog.focus` and `backlog.focus-swap` (read from herdr's `config.toml`), e.g. `to change it, press prefix + t` and `to swap 1 and 2, press prefix + u`.
 
 The first row also shows the space the tab opened in (`Business_documents · 🎯 ~Fri`). To hide it, give the focus tabs a space of their own: put one line, e.g. `🎯`, in `focus-space.txt` in the plugin's config directory, and hide that space name on the agent rows. herdr's row rules only see the value of their own token, so this is the way to hide it on the focus rows only:
 

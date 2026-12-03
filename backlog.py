@@ -20,6 +20,7 @@ Commands:
   status   print the current order                                 (popup pane)
   fork     fork the focused Claude Code conversation into a new tab (action)
   focus-edit     ask for the focus line and until when, then pin it       (popup pane)
+  focus-swap     swap focus lines 1 and 2 (only 2: it becomes 1)          (action)
   focus-watch    keep the focus tab alive, mark it ⏰ when time is up       (runs in the focus tab)
   focus-restore  rebuild the focus tab after a herdr restart               (startup)
   focus-closed   forget the focus when you close its tab by hand          (tab.closed)
@@ -270,7 +271,7 @@ FOCUS_MAX_MIN = 24 * 60  # longest time given in minutes
 FOCUS_MAX_DAYS = 366  # furthest time or day given as a date or weekday
 FOCUS_TICK = 30  # seconds between watcher checks
 FOCUS_SLOTS = (1, 2)  # up to two focus lines; 1 is listed first
-FOCUS_WATCH_VERSION = 6  # raise when the watcher must be restarted to show a line right (2: days ahead, 3: shorter, 4: weekdays.txt, 5: due only, 6: key hint)
+FOCUS_WATCH_VERSION = 7  # raise when the watcher must be restarted to show a line right (2: days ahead, 3: shorter, 4: weekdays.txt, 5: due only, 6: key hint, 7: swap hint)
 ZERO_WIDTH = {"‍", "​", "‌", "︎", "️"}
 
 
@@ -411,8 +412,8 @@ def weekday_names() -> list[str]:
     return names if len(names) == 7 else DEFAULT_WEEKDAYS
 
 
-def focus_key() -> str:
-    """The key bound to backlog.focus in herdr's config.toml (e.g. `prefix + t`), or "" when none is found.
+def focus_key(action: str = "focus") -> str:
+    """The key bound to backlog.<action> in herdr's config.toml (e.g. `prefix + t`), or "" when none is found.
     A plain text scan of the [[keys.command]] blocks; Python 3.9 has no tomllib."""
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     path = Path(os.environ.get("HERDR_CONFIG_PATH") or base / "herdr" / "config.toml")
@@ -422,7 +423,7 @@ def focus_key() -> str:
         return ""
     for block in re.split(r"(?m)^\s*\[\[keys\.command\]\]\s*$", text)[1:]:
         block = re.split(r"(?m)^\s*\[", block)[0]  # stop at the next table
-        if re.search(r'(?m)^\s*command\s*=\s*"backlog\.focus"', block):
+        if re.search(r'(?m)^\s*command\s*=\s*"backlog\.' + re.escape(action) + '"', block):
             key = re.search(r'(?m)^\s*key\s*=\s*"([^"]+)"', block)
             if key:
                 return " + ".join(part.strip() for part in key.group(1).split("+"))
@@ -431,7 +432,10 @@ def focus_key() -> str:
 
 def focus_hint() -> str:
     key = focus_key()
-    return f"to change it, press {key}" if key else "change or clear it with the backlog.focus action"
+    edit = (f"to change it, press {key}" if key else "change or clear it with the backlog.focus action") \
+        + "   (Enter twice keeps line 1)"
+    swap = focus_key("focus-swap")
+    return edit + (f"\n  to swap 1 and 2, press {swap}" if swap else "")
 
 
 def until_text(until: float, now: float | None = None) -> str:
@@ -819,7 +823,7 @@ def focus_edit_inner() -> int:
     print("Focus: up to two lines to keep in mind, pinned at the top of the agents list.\n")
     for slot in FOCUS_SLOTS:
         print(f"  {slot}: {describe(cur.get(slot))}")
-    print("\n  Enter = keep   - = clear")
+    print("\n  Enter = keep   - = clear   (Enter twice skips line 1)")
     print(f"  until: {UNTIL_HELP}\n")
     ws = context_workspace()
     try:
@@ -855,6 +859,42 @@ def focus_edit_inner() -> int:
     finally:
         if focus_load_all() or cur:
             apply()  # tab.created sorted before the slot was saved; sort again now
+    return 0
+
+
+def swapped(items: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(new slot 1 and 2, items whose tabs are to be closed). Only the line moves (text, set_at,
+    until): each tab and its watcher stay with their slot, so a watcher never finds its tab gone
+    from its own slot and closes it. Only line 2: it becomes line 1 and its tab is closed."""
+    cur = {i["slot"]: i for i in items}
+    one, two = cur.get(1), cur.get(2)
+    if not two:
+        return items, []
+    line = ("text", "set_at", "until")
+    if not one:
+        moved = {k: v for k, v in two.items() if k != "tabs"}
+        return [dict(moved, slot=1, tabs=[])], [two]
+    new_one = dict(one, **{k: two.get(k) for k in line})
+    new_two = dict(two, **{k: one.get(k) for k in line})
+    return [new_one, new_two], []
+
+
+def focus_swap() -> int:
+    """Swap focus lines 1 and 2; with only line 2, raise it to line 1. Nothing to do otherwise."""
+    items = focus_load_all()
+    new, gone = swapped(items)
+    if new is items:
+        return 0
+    focus_log("swap", {"text": " <-> ".join(i["text"] for i in items)})
+    focus_save_all(new)
+    for item in gone:
+        close_item_tabs(item)
+    for item in new:
+        try:
+            ensure_focus_tab(dict(item))  # rename the tabs now, not at the next watcher tick
+        except (SystemExit, Exception):
+            pass  # the watcher renames it within FOCUS_TICK seconds anyway
+    apply()
     return 0
 
 
@@ -1002,6 +1042,8 @@ def main() -> int:
         return fork()
     if cmd == "focus-edit":
         return focus_edit()
+    if cmd == "focus-swap":
+        return focus_swap()
     if cmd == "focus-restore":
         return focus_restore()
     if cmd == "focus-closed":
@@ -1009,7 +1051,7 @@ def main() -> int:
     if cmd == "focus-watch" and len(sys.argv) > 2:
         slot = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] in ("1", "2") else 1
         return focus_watch(sys.argv[2], slot)
-    die(f"unknown command '{cmd}' (apply / off / status / fork / focus-edit / focus-watch <pane> / focus-restore / focus-closed)")
+    die(f"unknown command '{cmd}' (apply / off / status / fork / focus-edit / focus-swap / focus-watch <pane> / focus-restore / focus-closed)")
     return 1
 
 
