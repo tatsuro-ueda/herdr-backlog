@@ -146,7 +146,12 @@ ln -s "$PWD/herdr-backlog/skills/show-topic-tree" ~/.claude/skills/show-topic-tr
 ln -s "$PWD/herdr-backlog/skills/show-topic-tree" ~/.agents/skills/show-topic-tree   # Codex
 ```
 
-Then say "show the topic tree" in a conversation running inside herdr, and "close the topic tree" when done. Node.js 18 or later. Tests: `node --test skills/show-topic-tree/tests/topic-tree.test.mjs`.
+Then say "show the topic tree" in a conversation running inside herdr, and "close the topic tree" when done.
+
+- Node.js 18.3 or later. Tested with herdr 0.9.5.
+- The script writes to `~/.local/state/topic-tree/` and talks to the herdr socket, so in a sandbox (Codex's default, for example) let it run outside the sandbox.
+- It never closes a pane it cannot confirm is its own tree. If it stops with "run reset" (a record left over after herdr was closed, for example), `node skills/show-topic-tree/scripts/topic-tree.mjs reset --cwd "$PWD"` forgets the record without touching any pane.
+- Tests: `node --test skills/show-topic-tree/tests/topic-tree.test.mjs`.
 
 ## How it works
 

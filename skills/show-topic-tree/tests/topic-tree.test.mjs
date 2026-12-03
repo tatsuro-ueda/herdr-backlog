@@ -283,3 +283,37 @@ test('a close that leaves the pane open preserves its record', t => {
   assert.equal(f.call('close', '').status, 1);
   assert.equal(readFileSync(f.viewerFile, 'utf8'), viewer.pane_id);
 });
+
+test('a stale record of an unrelated right pane says to reset, and reset lets show open a new viewer', t => {
+  const f = fixture(t);
+  writeFileSync(f.treeFile, tree);
+  writeFileSync(f.viewerFile, viewer.pane_id);
+  f.setState({ panes: [source, { ...viewer, terminal_id: 'someone-else' }], neighbor: viewer.pane_id });
+  const stuck = f.call('show');
+  assert.equal(stuck.status, 1);
+  assert.match(stuck.stderr, /run reset/u);
+  assert.ok(!f.calls().some(([action]) => action === 'close' || action === 'split'));
+
+  const reset = f.call('reset', '');
+  assert.equal(reset.status, 0, reset.stderr);
+  assert.equal(reset.stdout.trim(), 'reset');
+  assert.equal(existsSync(f.viewerFile), false);
+  assert.equal(existsSync(f.treeFile), true);
+  assert.ok(!f.calls().some(([action]) => action === 'close'));
+
+  const shown = f.call('show');
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(f.calls().filter(([action]) => action === 'split').length, 1);
+});
+
+test('a lock left by a killed call says to reset, and reset removes it', t => {
+  const f = fixture(t);
+  writeFileSync(`${f.viewerFile}.lock`, '');
+  const stuck = f.call('show');
+  assert.equal(stuck.status, 1);
+  assert.match(stuck.stderr, /one was killed.*run reset/u);
+  assert.equal(f.call('reset', '').status, 0);
+  assert.equal(existsSync(`${f.viewerFile}.lock`), false);
+  const shown = f.call('show');
+  assert.equal(shown.status, 0, shown.stderr);
+});

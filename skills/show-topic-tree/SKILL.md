@@ -33,6 +33,8 @@ node "<this skill's folder>/scripts/topic-tree.mjs" show --cwd "<absolute path o
 - The tree is saved in `${XDG_STATE_HOME:-$HOME/.local/state}/topic-tree/`.
 - If the pane ID of the conversation is stale (the session moved), also pass `--title "<the full terminal title>" --agent "<claude, codex, …>"`; the one pane with that exact title, agent and folder is used.
 - Exit 0 with `shown`: say it is on the right. Exit 1: show the tree from standard output in the chat once, except when standard error says it "does not fit" or "its top is cut off": then make the tree shorter and try again. Exit 2: fix the arguments or the input.
+- When standard error says "run reset", tell the user what it says. A record or lock was left behind (herdr was closed without `close`, a call was killed, or pane IDs were reused after a restart), and the script will not touch a pane it cannot confirm. If the user agrees, run `reset` with the same arguments (it forgets this conversation's record and lock, and closes nothing), then `show` again.
+- In a sandbox (Codex's default workspace-write, for example) the script cannot write its state folder or reach the herdr socket. Ask to run it outside the sandbox (with escalated permissions) instead of falling back to the chat.
 
 ### 2. Rewrite the tree
 

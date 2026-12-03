@@ -7,7 +7,11 @@ import { setTimeout } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 const heading = '🗺️ Topic tree';
-const usage = 'node topic-tree.mjs <show|update|close> [--cwd <conversation folder>] [--title <terminal title> --agent <agent kind>]';
+const usage = 'node topic-tree.mjs <show|update|close|reset> [--cwd <conversation folder>] [--title <terminal title> --agent <agent kind>]';
+// A record or lock can outlive its pane (herdr closed without `close`, a killed call, pane IDs
+// reused after a restart). The script never touches a pane it cannot confirm, so it stops;
+// `reset` forgets this conversation's record and lock, without touching any pane.
+const resetHint = ' (if the right pane is not the tree, or no other call is running, run reset with the same arguments to forget the record)';
 const stateDir = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'topic-tree');
 
 function runHerdr(action, ...args) {
@@ -132,7 +136,7 @@ async function displayState(viewer, body) {
 async function confirmDisplay(viewer, body) {
   const state = await displayState(viewer, body);
   if (state === 'cut') throw new Error(cutMessage);
-  if (state !== 'ok') throw new Error('cannot see the saved tree in the right pane');
+  if (state !== 'ok') throw new Error(`cannot see the saved tree in the right pane${resetHint}`);
 }
 
 async function savedViewer(source, originalId) {
@@ -144,13 +148,13 @@ async function savedViewer(source, originalId) {
     const result = paneReply('get', requirePaneId(savedId));
     if (!result) continue;
     const viewer = requirePaneId(result.pane?.pane_id);
-    if (rightNeighbor(source) !== viewer) throw new Error('the recorded viewer pane is not the right neighbor');
+    if (rightNeighbor(source) !== viewer) throw new Error(`the recorded viewer pane is not the right neighbor${resetHint}`);
 
     // After a move the viewer can keep reading the file named for the old pane ID.
     const body = readOptional(files.body);
     if (!body?.startsWith(heading)) throw new Error('cannot read the tree file the viewer shows');
     const state = await displayState(viewer, body);
-    if (state === 'mismatch') throw new Error('cannot see the saved tree in the right pane');
+    if (state === 'mismatch') throw new Error(`cannot see the saved tree in the right pane${resetHint}`);
     // A cut-off tree is still our viewer showing our file. Accept it, so a shorter
     // tree or close can fix it instead of failing on every later call.
     if (state === 'cut') process.stderr.write('the previous tree was cut off at the top (a shorter tree fixes it)\n');
@@ -187,6 +191,14 @@ async function apply(operation, options, body) {
   const originalId = process.env.HERDR_PANE_ID;
   const source = sourcePane(originalId, options);
   const files = paneFiles(source);
+  if (operation === 'reset') {
+    for (const id of new Set([source, originalId])) {
+      const { viewer } = paneFiles(id);
+      rmSync(viewer, { force: true });
+      rmSync(`${viewer}.lock`, { force: true });
+    }
+    return 'reset';
+  }
   if (!existsSync(stateDir)) {
     if (operation !== 'show') throw new Error('no viewer pane is recorded');
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -194,7 +206,12 @@ async function apply(operation, options, body) {
 
   // Serialize the check and split so simultaneous calls cannot open two viewers.
   const lock = `${files.viewer}.lock`;
-  closeSync(openSync(lock, 'wx', 0o600));
+  try {
+    closeSync(openSync(lock, 'wx', 0o600));
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new Error(`another call for this conversation is running, or one was killed${resetHint}`);
+    throw error;
+  }
   const interrupt = signal => {
     rmSync(lock, { force: true });
     process.exit(signal === 'SIGINT' ? 130 : 143);
@@ -206,7 +223,7 @@ async function apply(operation, options, body) {
     if (operation !== 'close' && (saved || operation === 'show')) assertFits(saved ? saved.viewer : source, body);
     if (operation === 'close') {
       if (!saved) throw new Error('cannot find the viewer pane');
-      if (rightNeighbor(source) !== saved.viewer) throw new Error('the recorded viewer pane is not the right neighbor');
+      if (rightNeighbor(source) !== saved.viewer) throw new Error(`the recorded viewer pane is not the right neighbor${resetHint}`);
       closeViewer(saved.viewer);
       rmSync(saved.files.viewer);
       return 'closed';
@@ -247,10 +264,10 @@ async function main() {
     return;
   }
   const [operation] = positionals;
-  if (positionals.length !== 1 || !['show', 'update', 'close'].includes(operation) ||
+  if (positionals.length !== 1 || !['show', 'update', 'close', 'reset'].includes(operation) ||
       (values.cwd && !isAbsolute(values.cwd))) throw new Error(usage);
-  const body = operation === 'close' ? '' : readFileSync(0, 'utf8');
-  if (operation !== 'close' && !body.startsWith(`${heading}\n`)) {
+  const body = ['close', 'reset'].includes(operation) ? '' : readFileSync(0, 'utf8');
+  if (['show', 'update'].includes(operation) && !body.startsWith(`${heading}\n`)) {
     throw new Error(`standard input must start with "${heading}"`);
   }
 
