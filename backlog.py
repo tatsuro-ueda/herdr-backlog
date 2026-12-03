@@ -30,6 +30,7 @@ Python 3.9+ standard library only.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -828,7 +829,7 @@ def focus_edit_inner() -> int:
     ws = context_workspace()
     try:
         for slot in FOCUS_SLOTS:
-            old = cur.get(slot)
+            old = focus_load(slot)  # fresh: a swap (prefix + u) may have run since the popup opened
             text = " ".join(input(f"  Focus {slot}> ").replace("\ufffd", "").split())
             if text == "-":
                 if old:
@@ -879,21 +880,48 @@ def swapped(items: list[dict]) -> tuple[list[dict], list[dict]]:
     return [new_one, new_two], []
 
 
+def show_now(item: dict) -> None:
+    """Rename the slot's tab and set its row text at once, without touching focus.json
+    (the watcher would do the same within FOCUS_TICK seconds)."""
+    tabs = set(item.get("tabs", []))
+    for tab_id in tabs:
+        subprocess.run([HERDR, "tab", "rename", tab_id, focus_label(item)], capture_output=True, text=True)
+    for p in watcher_panes():
+        if p.get("tab_id") in tabs:
+            subprocess.run([HERDR, "pane", "report-metadata", p["pane_id"], "--source", FOCUS_SOURCE,
+                            "--display-agent", focus_display(item)], capture_output=True, text=True)
+
+
 def focus_swap() -> int:
-    """Swap focus lines 1 and 2; with only line 2, raise it to line 1. Nothing to do otherwise."""
-    items = focus_load_all()
-    new, gone = swapped(items)
-    if new is items:
-        return 0
-    focus_log("swap", {"text": " <-> ".join(i["text"] for i in items)})
-    focus_save_all(new)
-    for item in gone:
-        close_item_tabs(item)
-    for item in new:
-        try:
-            ensure_focus_tab(dict(item))  # rename the tabs now, not at the next watcher tick
-        except (SystemExit, Exception):
-            pass  # the watcher renames it within FOCUS_TICK seconds anyway
+    """Swap focus lines 1 and 2; with only line 2, raise it to line 1. Nothing to do otherwise.
+    A lock keeps two quick presses from interleaving (each would write back a stale line)."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(CONFIG_DIR / ".focus.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        items = focus_load_all()
+        new, gone = swapped(items)
+        if new is items:
+            return 0
+        focus_log("swap", {"text": " <-> ".join(i["text"] for i in items)})
+        if not gone:
+            focus_save_all(new)
+            for item in new:
+                show_now(item)  # tabs stay with their slot: only their names and row text change
+        else:
+            try:
+                # Open line 1's tab first (it saves slot 1 and keeps slot 2 on disk), then drop line 2,
+                # so line 2's tab and watcher stay as they are if this fails.
+                ensure_focus_tab(dict(new[0]))
+                focus_put(None, 2)
+            except (SystemExit, Exception) as exc:
+                try:
+                    with (CONFIG_DIR / "focus-error.log").open("a", encoding="utf-8") as fh:
+                        fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} focus-swap: {exc!r}\n")
+                except OSError:
+                    pass
+                return 1
+            for item in gone:
+                close_item_tabs(item)
     apply()
     return 0
 
